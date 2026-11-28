@@ -1,5 +1,5 @@
 x-requirements-image: &requirements-image
-  image: ${COSMOSYS_REQ_IMAGE:-cosmobots/cosmosys-req:2fb2ebb-38717c0-dc354f348d92-redmine-7.0.1}
+  image: ${COSMOSYS_REQ_IMAGE:-cosmobots/cosmosys-req:ad6af93-38717c0-4fc2232f9d1e-redmine-7.0.1}
   build:
     args:
       COSMOSYS_VARIANT: requirements
