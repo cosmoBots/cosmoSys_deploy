@@ -251,6 +251,9 @@ if local_config=$(COSMOSYS_ENV_FILE="$check_directory/local-plugin.env" deployme
      [ "$(printf '%s\n' "$local_config" | grep -c "source: $local_plugin_path")" -ne 3 ]; then
     error "The local plugin must be mounted in redmine, migrate and bootstrap"
   fi
+  if [ "$(printf '%s\n' "$local_config" | grep -c 'COSMOSYS_PRECOMPILE_LOCAL_ASSETS: "1"')" -ne 1 ]; then
+    error "Only the web container should explicitly precompile local plugin assets"
+  fi
 else
   error "Compose rejects a clean local plugin"
 fi

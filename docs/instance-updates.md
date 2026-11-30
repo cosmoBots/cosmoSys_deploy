@@ -56,8 +56,8 @@ can only be undone from a backup.
    (`COSMOSYS_COMPOSE_OVERLAYS`) join every Compose command from here on, the
    recreation and the way back included, so an update never drops them; a
    listed overlay that does not exist stops the script as a configuration
-   error. Local plugins declared in `COSMOSYS_LOCAL_PLUGINS` are checked at
-   their pinned Git checkouts and added through a generated read-only overlay.
+   error. Local plugins declared in `COSMOSYS_LOCAL_PLUGINS` are mounted from
+   their pinned Git checkouts through a generated read-only overlay.
 2. **Read what runs.** The revisions come from the labels of the running
    container. The plugin sets and local plugin revisions come from its
    environment, because an environment file can already name a version
@@ -79,7 +79,10 @@ can only be undone from a backup.
    checkout still matches the declared reference and on whether PostgreSQL
    would change major version.
 5. **Take the lock**, so that a scheduled update and a manual one cannot run
-   against the same Compose project at the same time.
+   against the same Compose project at the same time. Prepare any missing
+   local plugin checkout using its `COSMOSYS_LOCAL_PLUGIN_SOURCE_<id>` Git
+   URL. If the commit cannot be fetched or validated, stop before backup and
+   recreation. `--check` reports this work without fetching plugin sources.
 6. **Back up.** `scripts/backup.sh` dumps the database, archives the Redmine
    file store and writes a manifest and its checksums into a timestamped
    directory, which is assembled under a temporary name and renamed at the end,
@@ -92,11 +95,13 @@ can only be undone from a backup.
    each plugin checkout is exactly the pinned commit. The running instance is
    not touched by this step.
 9. **Recreate.** Compose waits for the database to be healthy, runs `migrate`
-   to completion, then `bootstrap`, and only then starts the new `redmine` and
-   waits for it to become healthy.
+   to completion, then `bootstrap`, and only then starts the new `redmine`.
+   The web container precompiles assets for local plugins before serving
+   requests. Compose waits for it to become healthy.
 10. **Verify** that the new container carries the revisions and the catalog of
     optional plugins that were asked for, and that it registers exactly the
-    plugins of its variant and plugin sets.
+    plugins of its variant, plugin sets and local declarations. It also
+    requests plugin assets over HTTP.
 
 ## What each step touches
 

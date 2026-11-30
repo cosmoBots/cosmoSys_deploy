@@ -124,7 +124,7 @@ esac
 # The running container is the only trustworthy description of what an instance
 # actually runs: an environment file can already name a version that has not
 # been built or activated yet.
-redmine_container=$(deployment_compose ps -q redmine)
+redmine_container=$(deployment_compose --running-services ps -q redmine)
 if [ -z "$redmine_container" ]; then
   echo "The redmine service is not running; start the instance before updating it" >&2
   exit 2
@@ -303,6 +303,10 @@ printf ', rspreadsheet %s\n' "$declared_rspreadsheet"
 printf '          plugin sets: %s\n' "${target_plugins:-none}"
 printf '          local plugins: %s\n' "${target_local_plugins:-none}"
 
+for entry in $target_local_entries; do
+  deployment_prepare_local_plugin "$entry" "$target_local_root" plan || exit 2
+done
+
 if [ "$deployment_drift" = yes ]; then
   echo "Warning: this checkout differs from $source_ref in files that end up in" >&2
   echo "the image, so a build here would not match what $source_ref describes." >&2
@@ -347,7 +351,7 @@ fi
 # A major PostgreSQL version is not an update but a migration with its own dump
 # and restore, so this script never starts one behind the operator's back.
 if [ "$database_mode" = local ]; then
-  database_container=$(deployment_compose ps -q db)
+  database_container=$(deployment_compose --running-services ps -q db)
   if [ -n "$database_container" ]; then
     running_postgres=$(docker inspect --format '{{.Config.Image}}' "$database_container")
     running_major=$(printf '%s\n' "$running_postgres" | sed -n 's/^postgres:\([0-9][0-9]*\).*/\1/p')
@@ -380,7 +384,7 @@ for entry in $(printf '%s' "$running_local_plugins" | tr ',' ' '); do
   esac
 done
 if [ -n "$removed_plugins" ]; then
-  migrated_plugins=$(deployment_compose exec -T redmine bundle exec rails runner \
+  migrated_plugins=$(deployment_compose --running-services exec -T redmine bundle exec rails runner \
     "versions = ActiveRecord::Base.connection_pool.schema_migration.versions; %w[$removed_plugins].each { |plugin| puts plugin if versions.any? { |version| version.end_with?(\"-#{plugin}\") } }") ||
     { echo "Cannot tell whether the plugins being turned off have migrations." >&2; exit 2; }
   if [ -n "$migrated_plugins" ] && [ "$allow_plugin_removal" = 0 ]; then
@@ -428,6 +432,10 @@ if ! mkdir "$lock_directory" 2>/dev/null; then
 fi
 lock_acquired=1
 printf '%s\n' "$$" >"$lock_directory/pid"
+
+for entry in $target_local_entries; do
+  deployment_prepare_local_plugin "$entry" "$target_local_root" apply || exit 2
+done
 
 work_directory=$(mktemp -d)
 
@@ -602,7 +610,7 @@ fi
 # Exactly the plugins of the variant, active sets and local declaration.
 if ! deployment_compose exec -T redmine bundle exec rails runner \
   "ARGV.replace(%w[$variant $(catalog_option_plugins "$deployment_catalog" "$(printf '%s' "$target_plugins" | tr ',' ' ')" | catalog_join ' ') --local $target_local_ids]); load '/opt/cosmosys-deploy/bootstrap/verify_plugins.rb'"; then
-  update_failed "The updated instance does not register exactly the expected plugins."
+  update_failed "Plugin registration or asset verification failed."
 fi
 case ",$target_plugins," in
   *,adr,*)

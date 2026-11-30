@@ -645,16 +645,21 @@ way back from a failed one.
 
 ### Local plugins
 
-An instance can load its own plugins from pinned Git checkouts. Prepare one
-checkout per revision at `local-plugins/<id>/<commit>`, next to the instance
-environment file. Declare each plugin as `id@full-git-commit` in
+An instance can load its own plugins from pinned Git checkouts. Declare each plugin as `id@full-git-commit` in
 `COSMOSYS_LOCAL_PLUGINS`, with commas between plugins. The optional setting
 `COSMOSYS_LOCAL_PLUGIN_ROOT` changes the root. Relative paths are resolved
 from the instance environment file.
 
 ```dotenv
 COSMOSYS_LOCAL_PLUGINS=redmine_site@0123456789abcdef0123456789abcdef01234567
+COSMOSYS_LOCAL_PLUGIN_SOURCE_redmine_site=git@example.org:team/redmine_site.git
 ```
+
+Use `COSMOSYS_LOCAL_PLUGIN_SOURCE_<id>` to let `update-instance.sh` fetch
+missing commits while applying an update. A private SSH repository needs a
+deploy key with read access. `--check` reports missing checkouts without
+fetching them. If you omit the source, prepare the checkout at
+`local-plugins/<id>/<commit>` next to the instance environment file.
 
 Use the ID under which Redmine registers the plugin. Each directory must be a
 clean, self-contained checkout of the declared commit with an `init.rb`.
@@ -664,6 +669,7 @@ running revision until its successor has been verified.
 
 `scripts/compose.sh` and the instance updater generate a Compose overlay that
 mounts these checkouts read-only into `redmine`, `migrate` and `bootstrap`.
+Redmine precompiles assets before starting the web server with local plugins.
 Use the wrapper for commands against such an instance. The operator can list
 other host overlays in `COSMOSYS_COMPOSE_OVERLAYS` as usual.
 

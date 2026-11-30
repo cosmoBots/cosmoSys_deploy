@@ -229,21 +229,17 @@ deployment_local_plugin_root() (
     /*) ;;
     *) root="$env_dir/$root" ;;
   esac
-  if ! (CDPATH= cd -- "$root" 2>/dev/null && pwd -P); then
-    echo "Local plugin directory $root does not exist." >&2
-    return 2
-  fi
+  realpath -m -- "$root"
 )
 
-deployment_local_plugin_source() (
+deployment_check_local_plugin() (
   entry=$1
-  path="$2/${entry%@*}/${entry#*@}"
-  if ! path=$(CDPATH= cd -- "$path" 2>/dev/null && pwd -P) ||
+  if ! path=$(CDPATH= cd -- "$2" 2>/dev/null && pwd -P) ||
      [ "$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" != "$path" ] ||
      [ "$(git -C "$path" rev-parse HEAD 2>/dev/null)" != "${entry#*@}" ] ||
      ! status=$(git -C "$path" status --porcelain --ignored --untracked-files=all) ||
      [ -n "$status" ] || [ ! -f "$path/init.rb" ]; then
-    echo "Local plugin $entry needs a clean checkout at $2/${entry%@*}/${entry#*@} with an init.rb." >&2
+    echo "Local plugin $entry needs a clean checkout at $2 with an init.rb." >&2
     return 2
   fi
   if [ -e "$path/Gemfile" ] || [ -e "$path/PluginGemfile" ]; then
@@ -256,6 +252,56 @@ deployment_local_plugin_source() (
     return 2
   fi
   printf '%s\n' "$path"
+)
+
+deployment_local_plugin_source() {
+  deployment_check_local_plugin "$1" "$2/${1%@*}/${1#*@}"
+}
+
+# Plan with no writes. Applying installs an exact commit in a new directory,
+# leaving any previously installed revision available for rollback.
+deployment_prepare_local_plugin() (
+  entry=$1
+  id=${entry%@*}
+  revision=${entry#*@}
+  parent="$2/$id"
+  path="$parent/$revision"
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    deployment_check_local_plugin "$entry" "$path" >/dev/null
+    return
+  fi
+  setting="COSMOSYS_LOCAL_PLUGIN_SOURCE_$id"
+  remote=$(deployment_setting "$setting" '') || return
+  if [ -z "$remote" ]; then
+    echo "Local plugin $entry is missing at $path. Set $setting to its Git URL or prepare the checkout." >&2
+    return 2
+  fi
+  if [ "$3" = plan ]; then
+    echo "Local plugin $entry will be fetched when the update is applied."
+    return 0
+  fi
+
+  echo "Preparing local plugin $entry..."
+  umask 022
+  mkdir -p -- "$parent" || return 2
+  staging=$(mktemp -d "$parent/.checkout.XXXXXXXX") || return 2
+  trap 'rm -rf -- "$staging"' EXIT
+  trap 'exit 2' HUP INT TERM
+  export GIT_TERMINAL_PROMPT=0
+  checkout="$staging/checkout"
+  if ! git -c protocol.ext.allow=never clone --quiet --no-checkout -- "$remote" "$checkout" ||
+     { ! git -C "$checkout" cat-file -e "$revision^{commit}" 2>/dev/null &&
+       ! git -C "$checkout" -c protocol.ext.allow=never fetch --quiet origin "$revision"; } ||
+     ! git -C "$checkout" checkout --quiet --detach "$revision"; then
+    echo "Could not fetch the pinned revision for local plugin $entry." >&2
+    return 2
+  fi
+  deployment_check_local_plugin "$entry" "$checkout" >/dev/null || return 2
+  # Two instances can share this root. A concurrent install of the same
+  # revision leaves a nonempty directory and must never be overwritten.
+  if ! mv -T -- "$checkout" "$path" 2>/dev/null; then
+    deployment_check_local_plugin "$entry" "$path" >/dev/null || return 2
+  fi
 )
 
 # Quote host paths as YAML strings and keep dollars literal in Compose.
@@ -278,13 +324,21 @@ deployment_local_plugin_overlay() (
     printf '    environment: &local-environment\n'
     printf '      COSMOSYS_LOCAL_PLUGINS: %s\n' "$(deployment_yaml_string "$pins")"
     printf '      COSMOSYS_LOCAL_PLUGIN_ROOT: %s\n' "$(deployment_yaml_string "$root")"
+    printf '      COSMOSYS_PRECOMPILE_LOCAL_ASSETS: "1"\n'
     for service in migrate bootstrap; do
-      printf '  %s:\n    volumes: *local-mounts\n    environment: *local-environment\n' "$service"
+      printf '  %s:\n    volumes: *local-mounts\n    environment:\n      <<: *local-environment\n      COSMOSYS_PRECOMPILE_LOCAL_ASSETS: "0"\n' "$service"
     done
   }
 )
 
 deployment_compose() (
+  # Read an existing container before the desired local mounts are prepared.
+  compose_local_mounts=yes
+  if [ "${1:-}" = --running-services ]; then
+    compose_local_mounts=no
+    shift
+    case "${1:-}" in ps|exec) ;; *) return 2 ;; esac
+  fi
   db_mode=$(deployment_db_mode) || return
   proxy_mode=$(deployment_proxy_mode) || return
   variant=$(deployment_variant) || return
@@ -316,7 +370,10 @@ deployment_compose() (
     fi
   fi
 
-  compose_local_plugins=$(deployment_local_plugins) || return
+  compose_local_plugins=
+  if [ "$compose_local_mounts" = yes ]; then
+    compose_local_plugins=$(deployment_local_plugins) || return
+  fi
   if [ -n "$compose_local_plugins" ]; then
     local_overlay=$(mktemp) || return 2
     trap 'rm -f "$local_overlay"' EXIT
