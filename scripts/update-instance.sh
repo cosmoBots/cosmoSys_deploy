@@ -608,7 +608,12 @@ if ! deployment_compose exec -T redmine cat /opt/cosmosys-deploy/plugins.conf |
 fi
 
 # Exactly the plugins of the variant, active sets and local declaration.
-if ! deployment_compose exec -T redmine bundle exec rails runner \
+# Match the official entrypoint's privileges so the probe sees the same
+# mounted files as the web process.
+if ! deployment_compose exec -T redmine sh -c '
+  if [ "$(id -u)" = 0 ]; then exec gosu redmine "$@"; fi
+  exec "$@"
+' sh bundle exec rails runner \
   "ARGV.replace(%w[$variant $(catalog_option_plugins "$deployment_catalog" "$(printf '%s' "$target_plugins" | tr ',' ' ')" | catalog_join ' ') --local $target_local_ids]); load '/opt/cosmosys-deploy/bootstrap/verify_plugins.rb'"; then
   update_failed "Plugin registration or asset verification failed."
 fi

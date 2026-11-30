@@ -257,6 +257,22 @@ if local_config=$(COSMOSYS_ENV_FILE="$check_directory/local-plugin.env" deployme
 else
   error "Compose rejects a clean local plugin"
 fi
+
+# Linux hosts can impose private group permissions through default ACLs.
+private_root="$check_directory/private-plugins"
+mkdir "$private_root"
+if command -v setfacl >/dev/null 2>&1 && setfacl -d -m o::--- "$private_root" 2>/dev/null; then
+  cp "$check_directory/local-plugin.env" "$check_directory/private-plugin.env"
+  printf 'COSMOSYS_LOCAL_PLUGIN_ROOT=%s\nCOSMOSYS_LOCAL_PLUGIN_SOURCE_site_probe=%s\n' \
+    "$private_root" "$local_plugin_path" >>"$check_directory/private-plugin.env"
+  if ! COSMOSYS_ENV_FILE="$check_directory/private-plugin.env" \
+    deployment_prepare_local_plugin "site_probe@$local_revision" "$private_root" apply ||
+    [ -z "$(find "$private_root/site_probe/$local_revision" -maxdepth 0 -perm -005)" ] ||
+    [ -z "$(find "$private_root/site_probe/$local_revision/init.rb" -perm -004)" ]; then
+    error "A fetched local plugin must be readable under a private default ACL"
+  fi
+fi
+
 touch "$local_plugin_path/untracked"
 if COSMOSYS_ENV_FILE="$check_directory/local-plugin.env" deployment_compose config --quiet >/dev/null 2>&1; then
   error "Compose accepts a dirty local plugin"

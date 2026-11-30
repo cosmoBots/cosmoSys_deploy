@@ -663,6 +663,10 @@ fetching them. If you omit the source, prepare the checkout at
 
 Use the ID under which Redmine registers the plugin. Each directory must be a
 clean, self-contained checkout of the declared commit with an `init.rb`.
+The Redmine process inside the container must be able to traverse the
+checkout and read its files. The updater sets these permissions on new
+checkouts it installs. For a manual checkout on a host with private group
+permissions, grant access to the working tree before activating it.
 The local mechanism supports plugins that use gems already in the image.
 Keep Git worktrees or clones under separate commit directories and retain the
 running revision until its successor has been verified.

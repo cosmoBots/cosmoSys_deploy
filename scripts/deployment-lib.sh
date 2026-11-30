@@ -297,6 +297,12 @@ deployment_prepare_local_plugin() (
     return 2
   fi
   deployment_check_local_plugin "$entry" "$checkout" >/dev/null || return 2
+  # A host directory can inherit a restrictive ACL even with umask 022.
+  # Make the mounted tree readable by Redmine's container user.
+  if ! find "$checkout" -path "$checkout/.git" -prune -o -exec chmod o+rX -- {} +; then
+    echo "Could not make the checkout for local plugin $entry readable by Redmine." >&2
+    return 2
+  fi
   # Two instances can share this root. A concurrent install of the same
   # revision leaves a nonempty directory and must never be overwritten.
   if ! mv -T -- "$checkout" "$path" 2>/dev/null; then
