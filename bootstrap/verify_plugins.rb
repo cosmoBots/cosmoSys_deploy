@@ -4,6 +4,8 @@ require 'net/http'
 require 'nokogiri'
 variant = ARGV.shift
 abort('Unknown deployment variant') unless %w[base requirements].include?(variant)
+local_separator = ARGV.index('--local')
+local = local_separator ? ARGV.slice!(local_separator..).drop(1) : []
 active = ARGV.uniq
 catalog = File.readlines('/opt/cosmosys-deploy/plugins.conf', chomp: true).filter_map do |line|
   line.split('=', 2) if line.match?(/\A[A-Z_a-z0-9]+=/)
@@ -12,6 +14,7 @@ directory = ->(id) { catalog["PLUGIN_#{id}_DIRECTORY"].presence || id }
 expected = ['cosmosys'] + (variant == 'requirements' ? ['cosmosys_req'] : []) + active
 expected.select! { |id| File.read(Rails.root.join('plugins', directory.call(id), 'init.rb')).include?('Plugin.register') }
 actual = Redmine::Plugin.registered_plugins.keys.map(&:to_s)
+expected += local
 abort("Registered plugins #{actual.sort.inspect}, expected #{expected.sort.inspect}") unless actual.sort == expected.sort
 all = catalog.fetch('COSMOSYS_OPTIONS').split.flat_map { |option| catalog.fetch("OPTION_#{option}_PLUGINS").split }.uniq
 dormant = all - active
@@ -22,7 +25,7 @@ Bundler.definition.dependencies.each do |dependency|
   next if owners.empty? || dependency.groups.include?(:default)
   abort("Dormant gem #{dependency.name} is loaded") if loaded.include?("/gems/#{dependency.name}-")
 end
-active.each do |id|
+(active + local).each do |id|
   assets = Rails.root.join('plugins', directory.call(id), 'assets')
   next unless assets.directory?
   file = Dir.glob(assets.join('*', '**', '*')).sort.find { |path| File.file?(path) && !File.basename(path).start_with?('.') }

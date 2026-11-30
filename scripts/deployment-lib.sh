@@ -186,7 +186,105 @@ $overlays_list
 EOF
 }
 
-deployment_compose() {
+deployment_normalize_local_plugins() (
+  [ -n "$1" ] || return 0
+  entries=$(printf '%s\n' "$1" | tr ',' '\n' |
+    sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d' | LC_ALL=C sort)
+  reserved=" cosmosys cosmosys_req "
+  for id in $(catalog_all_plugins "$deployment_catalog"); do
+    reserved="$reserved$id $(catalog_plugin_directory "$deployment_catalog" "$id") "
+  done
+  previous=
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    if ! printf '%s\n' "$entry" | grep -Eq '^[a-z][a-z0-9_]*@([0-9a-f]{40}|[0-9a-f]{64})$'; then
+      echo "Invalid local plugin $entry: use id@full-git-commit." >&2
+      return 2
+    fi
+    id=${entry%@*}
+    case "$reserved" in
+      *" $id "*) echo "Local plugin $id conflicts with the deployment catalog." >&2; return 2 ;;
+    esac
+    if [ "$id" = "$previous" ]; then
+      echo "Local plugin $id is declared more than once." >&2
+      return 2
+    fi
+    previous=$id
+    printf '%s\n' "$entry"
+  done <<EOF
+$entries
+EOF
+)
+
+deployment_local_plugins() {
+  local_plugins_value=$(deployment_setting COSMOSYS_LOCAL_PLUGINS '') || return
+  deployment_normalize_local_plugins "$local_plugins_value"
+}
+
+deployment_local_plugin_root() (
+  env_file=${COSMOSYS_ENV_FILE:-"$deployment_repository_dir/.env"}
+  env_dir=$(CDPATH= cd -- "$(dirname -- "$env_file")" && pwd -P) || return 2
+  root=$(deployment_setting COSMOSYS_LOCAL_PLUGIN_ROOT "$env_dir/local-plugins") || return
+  case "$root" in
+    /*) ;;
+    *) root="$env_dir/$root" ;;
+  esac
+  if ! (CDPATH= cd -- "$root" 2>/dev/null && pwd -P); then
+    echo "Local plugin directory $root does not exist." >&2
+    return 2
+  fi
+)
+
+deployment_local_plugin_source() (
+  entry=$1
+  path="$2/${entry%@*}/${entry#*@}"
+  if ! path=$(CDPATH= cd -- "$path" 2>/dev/null && pwd -P) ||
+     [ "$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" != "$path" ] ||
+     [ "$(git -C "$path" rev-parse HEAD 2>/dev/null)" != "${entry#*@}" ] ||
+     ! status=$(git -C "$path" status --porcelain --ignored --untracked-files=all) ||
+     [ -n "$status" ] || [ ! -f "$path/init.rb" ]; then
+    echo "Local plugin $entry needs a clean checkout at $2/${entry%@*}/${entry#*@} with an init.rb." >&2
+    return 2
+  fi
+  if [ -e "$path/Gemfile" ] || [ -e "$path/PluginGemfile" ]; then
+    echo "Local plugin $entry declares a Gemfile; local plugins must not require additional gems." >&2
+    return 2
+  fi
+  # The mounted directory must be a self-contained checkout of this commit.
+  if git -C "$path" ls-files --stage | grep -Eq '^(120000|160000) '; then
+    echo "Local plugin $entry must not use symbolic links or submodules." >&2
+    return 2
+  fi
+  printf '%s\n' "$path"
+)
+
+# Quote host paths as YAML strings and keep dollars literal in Compose.
+deployment_yaml_string() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g; s/\\\$/\$\$/g")"
+}
+
+deployment_local_plugin_overlay() (
+  entries=$1
+  root=$(deployment_local_plugin_root) || return
+  pins=$(printf '%s\n' "$entries" | catalog_join ,)
+  {
+    printf 'services:\n  redmine:\n    volumes: &local-mounts\n'
+    for entry in $entries; do
+      path=$(deployment_local_plugin_source "$entry" "$root") || return
+      printf '      - type: bind\n        source: %s\n        target: /usr/src/redmine/plugins/%s\n' \
+        "$(deployment_yaml_string "$path")" "${entry%@*}"
+      printf '        read_only: true\n        bind:\n          create_host_path: false\n'
+    done
+    printf '    environment: &local-environment\n'
+    printf '      COSMOSYS_LOCAL_PLUGINS: %s\n' "$(deployment_yaml_string "$pins")"
+    printf '      COSMOSYS_LOCAL_PLUGIN_ROOT: %s\n' "$(deployment_yaml_string "$root")"
+    for service in migrate bootstrap; do
+      printf '  %s:\n    volumes: *local-mounts\n    environment: *local-environment\n' "$service"
+    done
+  }
+)
+
+deployment_compose() (
   db_mode=$(deployment_db_mode) || return
   proxy_mode=$(deployment_proxy_mode) || return
   variant=$(deployment_variant) || return
@@ -216,6 +314,16 @@ deployment_compose() {
       echo "COSMOSYS_ENV_FILE does not exist: $COSMOSYS_ENV_FILE" >&2
       return 2
     fi
+  fi
+
+  compose_local_plugins=$(deployment_local_plugins) || return
+  if [ -n "$compose_local_plugins" ]; then
+    local_overlay=$(mktemp) || return 2
+    trap 'rm -f "$local_overlay"' EXIT
+    deployment_local_plugin_overlay "$compose_local_plugins" >"$local_overlay" || return
+    set -- -f "$local_overlay" "$@"
+  fi
+  if [ -n "${COSMOSYS_ENV_FILE:-}" ]; then
     set -- --env-file "$COSMOSYS_ENV_FILE" "$@"
   fi
 
@@ -249,7 +357,7 @@ EOF
   fi
 
   docker compose -f "$deployment_repository_dir/compose.yml" "$@"
-}
+)
 
 # Runs a PostgreSQL client command against the instance database.
 deployment_db_client() {

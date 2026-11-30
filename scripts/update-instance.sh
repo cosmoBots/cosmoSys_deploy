@@ -14,11 +14,11 @@ Usage: COSMOSYS_ENV_FILE=FILE $0 [--check] [--yes] [--pins FILE]
        [--source REF] [--plugins SET[,SET...]] [--allow-plugin-removal]
        [--allow-stale-deployment] [--timeout SECONDS]
 
-Reads the version and the optional plugin sets the instance runs from its
+Reads the version, optional sets and local plugins the instance runs from its
 container, and the version this deployment declares from REF (origin/main by
 default), and updates the instance to them: backup, new pins in the instance
 environment file, image, recreation and verification. A failure restores the
-previous image and plugin sets, which does not undo a migration that already
+previous image and plugin revisions, which does not undo a migration that already
 ran.
 
   --check                   Report and change nothing.
@@ -105,6 +105,12 @@ target_tools=$(catalog_option_tools "$deployment_catalog" "$target_plugins")
 target_plugins=$(printf '%s\n' "$target_plugins" | catalog_join ,)
 catalog_check_variant "$deployment_catalog" "$(printf '%s' "$target_plugins" | tr ',' ' ')" "$variant" || exit 2
 target_tools=$(printf '%s\n' "$target_tools" | catalog_join ,)
+target_local_entries=$(deployment_local_plugins) || exit 2
+target_local_plugins=$(printf '%s\n' "$target_local_entries" | catalog_join ,)
+target_local_root=
+if [ -n "$target_local_plugins" ]; then
+  target_local_root=$(deployment_local_plugin_root) || exit 2
+fi
 update_mode=$(deployment_setting COSMOSYS_UPDATE_MODE manual)
 
 case "$update_mode" in
@@ -129,6 +135,12 @@ running_image_id=$(docker inspect --format '{{.Image}}' "$redmine_container")
 running_cosmosys=$(deployment_container_label "$redmine_container" eu.cosmobots.cosmosys.revision)
 running_rspreadsheet=$(deployment_container_label "$redmine_container" eu.cosmobots.rspreadsheet.revision)
 running_cosmosys_req=$(deployment_container_label "$redmine_container" eu.cosmobots.cosmosys-req.revision)
+running_local_environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$redmine_container")
+running_local_plugins=$(printf '%s\n' "$running_local_environment" | sed -n 's/^COSMOSYS_LOCAL_PLUGINS=//p')
+running_local_root=$(printf '%s\n' "$running_local_environment" | sed -n 's/^COSMOSYS_LOCAL_PLUGIN_ROOT=//p')
+unset running_local_environment
+running_local_entries=$(deployment_normalize_local_plugins "$running_local_plugins") || exit 2
+running_local_plugins=$(printf '%s\n' "$running_local_entries" | catalog_join ,)
 
 # The plugin sets the container was started with. Images built before
 # plugins.conf have no tools label; they carried Kroki, LaTeX, the notebook
@@ -281,6 +293,7 @@ if [ "$variant" = requirements ]; then
 fi
 printf ', rspreadsheet %s\n' "$running_rspreadsheet"
 printf '          plugin sets: %s\n' "${running_plugins:-none}"
+printf '          local plugins: %s\n' "${running_local_plugins:-none}"
 printf 'Declared: %s\n' "$declared_reference"
 printf '          cosmoSys %s' "$declared_cosmosys"
 if [ "$variant" = requirements ]; then
@@ -288,18 +301,29 @@ if [ "$variant" = requirements ]; then
 fi
 printf ', rspreadsheet %s\n' "$declared_rspreadsheet"
 printf '          plugin sets: %s\n' "${target_plugins:-none}"
+printf '          local plugins: %s\n' "${target_local_plugins:-none}"
 
 if [ "$deployment_drift" = yes ]; then
   echo "Warning: this checkout differs from $source_ref in files that end up in" >&2
   echo "the image, so a build here would not match what $source_ref describes." >&2
 fi
 
-if [ "$running_image" = "$declared_reference" ] && [ "$running_plugins" = "$target_plugins" ]; then
+if [ "$running_image" = "$declared_reference" ] && [ "$running_plugins" = "$target_plugins" ] &&
+   [ "$running_local_plugins" = "$target_local_plugins" ] && [ "$running_local_root" = "$target_local_root" ]; then
   echo "The instance is up to date."
   exit 0
 fi
 
 echo "An update is available."
+
+# The rollback must be able to remount the same commits as the running
+# container even if the operator has edited its instance file.
+for entry in $(printf '%s' "$running_local_plugins" | tr ',' ' '); do
+  if ! deployment_local_plugin_source "$entry" "$running_local_root" >/dev/null; then
+    echo "Restore the previous local plugin checkout before updating." >&2
+    exit 2
+  fi
+done
 
 if [ "$check_only" = 1 ]; then
   exit 10
@@ -348,9 +372,16 @@ for plugin in $(catalog_option_plugins "$deployment_catalog" "$(printf '%s' "$ru
     *) removed_plugins="$removed_plugins $plugin" ;;
   esac
 done
+target_local_ids=$(printf '%s\n' "$target_local_entries" | cut -d@ -f1 | catalog_join ' ')
+for entry in $(printf '%s' "$running_local_plugins" | tr ',' ' '); do
+  case " $target_local_ids " in
+    *" ${entry%@*} "*) ;;
+    *) removed_plugins="$removed_plugins ${entry%@*}" ;;
+  esac
+done
 if [ -n "$removed_plugins" ]; then
   migrated_plugins=$(deployment_compose exec -T redmine bundle exec rails runner \
-    "%w[$removed_plugins].each { |plugin| puts plugin if ActiveRecord::Base.connection.select_value(\"SELECT COUNT(*) FROM schema_migrations WHERE version LIKE '%-#{plugin}'\").to_i.positive? }") ||
+    "versions = ActiveRecord::Base.connection_pool.schema_migration.versions; %w[$removed_plugins].each { |plugin| puts plugin if versions.any? { |version| version.end_with?(\"-#{plugin}\") } }") ||
     { echo "Cannot tell whether the plugins being turned off have migrations." >&2; exit 2; }
   if [ -n "$migrated_plugins" ] && [ "$allow_plugin_removal" = 0 ]; then
     echo "Refusing to turn off plugins with database migrations applied:" >&2
@@ -445,6 +476,13 @@ restore_previous_version() {
   set_instance_setting "$image_setting" "$previous_image"
   set_instance_setting COSMOSYS_PLUGINS "$running_plugins"
   set_instance_setting COSMOSYS_TOOLS "$running_tools"
+  unset COSMOSYS_LOCAL_PLUGINS COSMOSYS_LOCAL_PLUGIN_ROOT
+  if [ -n "$running_local_plugins" ]; then
+    set_instance_setting COSMOSYS_LOCAL_PLUGINS "$running_local_plugins"
+    set_instance_setting COSMOSYS_LOCAL_PLUGIN_ROOT "$running_local_root"
+  else
+    remove_instance_setting COSMOSYS_LOCAL_PLUGINS
+  fi
   if deployment_compose up -d --wait --wait-timeout "$wait_timeout" --remove-orphans redmine >&2 &&
     [ "$(docker inspect --format '{{.Image}}' "$(deployment_compose ps -q redmine)")" = "$running_image_id" ]; then
     echo "The instance runs its previous image again, $previous_image." >&2
@@ -491,6 +529,9 @@ fi
 set_instance_setting "$image_setting" "$declared_reference"
 set_instance_setting COSMOSYS_PLUGINS "$target_plugins"
 set_instance_setting COSMOSYS_TOOLS "$target_tools"
+if [ -n "$target_local_plugins" ] || [ -n "$running_local_plugins" ]; then
+  set_instance_setting COSMOSYS_LOCAL_PLUGINS "$target_local_plugins"
+fi
 # The images of the services a plugin set adds belong to the instance too, so
 # that moving the checkout does not change them behind the updater's back.
 for pinned_setting in $(catalog_option_pins "$deployment_catalog" "$(printf '%s' "$target_plugins" | tr ',' ' ')"); do
@@ -514,11 +555,16 @@ done
 # The only step that knows where an image comes from. With a registry this
 # becomes a pull and nothing else in this script changes.
 update_acquire_image() {
+  if [ "$running_image" = "$declared_reference" ] && [ "$running_plugins" = "$target_plugins" ] &&
+     [ "$(docker image inspect --format '{{.Id}}' "$declared_reference" 2>/dev/null)" = "$running_image_id" ] &&
+     { [ "$running_local_plugins" != "$target_local_plugins" ] || [ "$running_local_root" != "$target_local_root" ]; }; then
+    return 0
+  fi
   deployment_compose build redmine
 }
 
 image_started=$(date +%s)
-echo "Building $declared_reference..."
+echo "Preparing $declared_reference..."
 if ! update_acquire_image; then
   update_failed "The image could not be built."
 fi
@@ -553,14 +599,9 @@ if ! deployment_compose exec -T redmine cat /opt/cosmosys-deploy/plugins.conf |
   update_failed "The updated image carries other optional plugins than the ones declared."
 fi
 
-# Exactly the plugins of the variant and of the active sets, and no dormant one.
-expected_plugins=cosmosys
-if [ "$variant" = requirements ]; then
-  expected_plugins="cosmosys cosmosys_req"
-fi
-expected_plugins="$expected_plugins $(catalog_option_plugins "$deployment_catalog" "$(printf '%s' "$target_plugins" | tr ',' ' ')" | catalog_join ' ')"
+# Exactly the plugins of the variant, active sets and local declaration.
 if ! deployment_compose exec -T redmine bundle exec rails runner \
-  "ARGV.replace(%w[$variant $(catalog_option_plugins "$deployment_catalog" "$(printf '%s' "$target_plugins" | tr ',' ' ')" | catalog_join ' ')]); load '/opt/cosmosys-deploy/bootstrap/verify_plugins.rb'"; then
+  "ARGV.replace(%w[$variant $(catalog_option_plugins "$deployment_catalog" "$(printf '%s' "$target_plugins" | tr ',' ' ')" | catalog_join ' ') --local $target_local_ids]); load '/opt/cosmosys-deploy/bootstrap/verify_plugins.rb'"; then
   update_failed "The updated instance does not register exactly the expected plugins."
 fi
 case ",$target_plugins," in
@@ -626,5 +667,6 @@ cat <<EOF
 The instance is updated and healthy.
   image:       $declared_reference
   plugin sets: ${target_plugins:-none}
+  local plugins: ${target_local_plugins:-none}
   backup:      $backup_directory
 EOF

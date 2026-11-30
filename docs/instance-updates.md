@@ -56,12 +56,13 @@ can only be undone from a backup.
    (`COSMOSYS_COMPOSE_OVERLAYS`) join every Compose command from here on, the
    recreation and the way back included, so an update never drops them; a
    listed overlay that does not exist stops the script as a configuration
-   error.
+   error. Local plugins declared in `COSMOSYS_LOCAL_PLUGINS` are checked at
+   their pinned Git checkouts and added through a generated read-only overlay.
 2. **Read what runs.** The revisions come from the labels of the running
-   container and the plugin sets from its environment, not from any
-   configuration file, because an environment file can already name a version
+   container. The plugin sets and local plugin revisions come from its
+   environment, because an environment file can already name a version
    that has not been built or activated yet. If those labels contradict the
-   environment file, the script stops here. When a plugin set with database
+   environment file, the script stops here. When a plugin with database
    migrations would be turned off, it stops here too unless
    `--allow-plugin-removal` is passed.
 3. **Read what is declared.** `git fetch` followed by `git show REF:<file>`, or
@@ -69,8 +70,11 @@ can only be undone from a backup.
    file of the checkout, no branch and no submodule pointer is modified. A
    remote that cannot be reached stops the script as a configuration error,
    with nothing touched, because it says nothing about the version itself.
-4. **Compare and decide.** Identical image references mean there is nothing to
-   do. Otherwise the script reports the difference and decides whether it may
+4. **Compare and decide.** Identical image references, optional sets and
+   local plugin revisions and roots mean there is nothing to do. A local
+   plugin update on the same image reuses the running image. Keep the
+   previous local checkouts available so rollback can mount them. The script
+   reports the difference and decides whether it may
    apply it, which depends on `--check`, on the update mode, on whether the
    checkout still matches the declared reference and on whether PostgreSQL
    would change major version.

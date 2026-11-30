@@ -16,7 +16,8 @@ unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDMINE_SECRET_KEY_BASE \
   COSMOSYS_REVISION COSMOSYS_REQ_REVISION RSPREADSHEET_REVISION \
   COSMOSYS_IMAGE COSMOSYS_REQ_IMAGE COSMOSYS_UPDATE_MODE \
   COSMOSYS_PLUGINS COSMOSYS_TOOLS COSMOSYS_KROKI_ENABLED COSMOSYS_LATEX_ENABLED \
-  COSMOSYS_NOTEBOOK_PREVIEW_ENABLED COSMOSYS_PORIS_ENABLED COSMOSYS_COMPOSE_OVERLAYS
+  COSMOSYS_NOTEBOOK_PREVIEW_ENABLED COSMOSYS_PORIS_ENABLED COSMOSYS_COMPOSE_OVERLAYS \
+  COSMOSYS_LOCAL_PLUGINS COSMOSYS_LOCAL_PLUGIN_ROOT
 
 suffix=$$
 validation_directory=$(mktemp -d)
@@ -601,5 +602,49 @@ fi
 
 echo "Checking that an up-to-date instance reports nothing to do..."
 update --check --pins "$validation_directory/target.env"
+
+echo "Checking a local plugin update and rollback without changing the image..."
+fixture="$validation_directory/local-plugin-source"
+plugin_root="$COSMOSYS_INSTANCES_DIR/local-plugins/site_probe"
+mkdir -p "$fixture" "$plugin_root"
+git -C "$fixture" init -q
+fixture_revision() {
+  if [ -n "$1" ]; then
+    printf "Redmine::Plugin.register :%s do\n  name 'Local plugin probe'\n  version '%s'\nend\n" \
+      "$1" "$2" >"$fixture/init.rb"
+  else
+    printf '# This revision loads without registering a plugin.\n' >"$fixture/init.rb"
+  fi
+  git -C "$fixture" add init.rb
+  git -C "$fixture" -c user.name=validation -c user.email=validation@example.org commit -qm "$2"
+  revision=$(git -C "$fixture" rev-parse HEAD)
+  git -C "$fixture" worktree add -qd "$plugin_root/$revision" "$revision"
+  printf '%s\n' "$revision"
+}
+first_local=$(fixture_revision site_probe 1.0.0)
+second_local=$(fixture_revision site_probe 2.0.0)
+wrong_local=$(fixture_revision '' 3.0.0)
+printf 'COSMOSYS_LOCAL_PLUGINS=site_probe@%s\n' "$first_local" >>"$COSMOSYS_ENV_FILE"
+image_before=$(docker inspect --format '{{.Image}}' "$(deployment_compose ps -q redmine)")
+update --yes --pins "$validation_directory/target.env"
+instance_runner "abort('local plugin missing') unless Redmine::Plugin.find(:site_probe).version == '1.0.0'"
+set_instance_value COSMOSYS_LOCAL_PLUGINS "site_probe@$second_local"
+update_status=0
+update --check --pins "$validation_directory/target.env" || update_status=$?
+test "$update_status" -eq 10
+update --yes --pins "$validation_directory/target.env"
+instance_runner "abort('local plugin not updated') unless Redmine::Plugin.find(:site_probe).version == '2.0.0'"
+test "$(docker inspect --format '{{.Image}}' "$(deployment_compose ps -q redmine)")" = "$image_before"
+set_instance_value COSMOSYS_LOCAL_PLUGINS "site_probe@$wrong_local"
+update_status=0
+update --yes --pins "$validation_directory/target.env" >"$validation_directory/local-rollback.log" 2>&1 ||
+  update_status=$?
+if [ "$update_status" -ne 1 ] ||
+   ! grep -q 'does not register exactly the expected plugins' "$validation_directory/local-rollback.log" ||
+   [ "$(instance_setting COSMOSYS_LOCAL_PLUGINS)" != "site_probe@$second_local" ]; then
+  cat "$validation_directory/local-rollback.log" >&2
+  exit 1
+fi
+instance_runner "abort('local plugin did not roll back') unless Redmine::Plugin.find(:site_probe).version == '2.0.0'"
 
 echo "Instance update validation passed."

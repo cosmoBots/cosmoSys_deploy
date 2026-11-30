@@ -150,7 +150,7 @@ fi
 
 # Every combination, through the wrapper the scripts use. The overlays of a
 # host are not part of this repository, so none is taken from the shell.
-unset COSMOSYS_COMPOSE_OVERLAYS
+unset COSMOSYS_COMPOSE_OVERLAYS COSMOSYS_LOCAL_PLUGINS COSMOSYS_LOCAL_PLUGIN_ROOT
 check_directory=$(mktemp -d)
 trap 'rm -rf "$check_directory"' EXIT
 all_options=$(catalog_value "$catalog" COSMOSYS_OPTIONS | tr ' ' ',')
@@ -231,6 +231,36 @@ COSMOSYS_ENV_FILE="$check_directory/missing-overlay.env" deployment_compose conf
   >/dev/null 2>&1 || overlays_status=$?
 if [ "$overlays_status" -ne 2 ]; then
   error "An instance naming a missing overlay returned $overlays_status instead of 2"
+fi
+
+# A local plugin belongs to all three Redmine services, and a dirty or reserved
+# checkout is refused even for a configuration-only command.
+local_checkout="$check_directory/local-plugins/site_probe/checkout"
+mkdir -p "$local_checkout"
+git -C "$local_checkout" init -q
+printf '%s\n' "Redmine::Plugin.register :site_probe do; end" >"$local_checkout/init.rb"
+git -C "$local_checkout" add init.rb
+git -C "$local_checkout" -c user.name=validation -c user.email=validation@example.org commit -qm 'Local plugin fixture'
+local_revision=$(git -C "$local_checkout" rev-parse HEAD)
+local_plugin_path="${local_checkout%/*}/$local_revision"
+mv "$local_checkout" "$local_plugin_path"
+cp "$check_directory/base-local-none-none.env" "$check_directory/local-plugin.env"
+printf 'COSMOSYS_LOCAL_PLUGINS=site_probe@%s\n' "$local_revision" >>"$check_directory/local-plugin.env"
+if local_config=$(COSMOSYS_ENV_FILE="$check_directory/local-plugin.env" deployment_compose config); then
+  if [ "$(printf '%s\n' "$local_config" | grep -c 'target: /usr/src/redmine/plugins/site_probe')" -ne 3 ] ||
+     [ "$(printf '%s\n' "$local_config" | grep -c "source: $local_plugin_path")" -ne 3 ]; then
+    error "The local plugin must be mounted in redmine, migrate and bootstrap"
+  fi
+else
+  error "Compose rejects a clean local plugin"
+fi
+touch "$local_plugin_path/untracked"
+if COSMOSYS_ENV_FILE="$check_directory/local-plugin.env" deployment_compose config --quiet >/dev/null 2>&1; then
+  error "Compose accepts a dirty local plugin"
+fi
+printf 'COSMOSYS_LOCAL_PLUGINS=cosmosys@%s\n' "$local_revision" >>"$check_directory/local-plugin.env"
+if COSMOSYS_ENV_FILE="$check_directory/local-plugin.env" deployment_compose config --quiet >/dev/null 2>&1; then
+  error "Compose accepts a local plugin using a reserved ID"
 fi
 
 COSMOSYS_DB_ADMIN_PASSWORD=${COSMOSYS_DB_ADMIN_PASSWORD:-configuration-check} \

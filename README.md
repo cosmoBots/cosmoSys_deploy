@@ -643,6 +643,37 @@ mount, are resolved from this repository, so give them as absolute paths.
 `scripts/validate-update.sh` checks that an overlay survives an update and the
 way back from a failed one.
 
+### Local plugins
+
+An instance can load its own plugins from pinned Git checkouts. Prepare one
+checkout per revision at `local-plugins/<id>/<commit>`, next to the instance
+environment file. Declare each plugin as `id@full-git-commit` in
+`COSMOSYS_LOCAL_PLUGINS`, with commas between plugins. The optional setting
+`COSMOSYS_LOCAL_PLUGIN_ROOT` changes the root. Relative paths are resolved
+from the instance environment file.
+
+```dotenv
+COSMOSYS_LOCAL_PLUGINS=redmine_site@0123456789abcdef0123456789abcdef01234567
+```
+
+Use the ID under which Redmine registers the plugin. Each directory must be a
+clean, self-contained checkout of the declared commit with an `init.rb`.
+The local mechanism supports plugins that use gems already in the image.
+Keep Git worktrees or clones under separate commit directories and retain the
+running revision until its successor has been verified.
+
+`scripts/compose.sh` and the instance updater generate a Compose overlay that
+mounts these checkouts read-only into `redmine`, `migrate` and `bootstrap`.
+Use the wrapper for commands against such an instance. The operator can list
+other host overlays in `COSMOSYS_COMPOSE_OVERLAYS` as usual.
+
+A revision change in `COSMOSYS_LOCAL_PLUGINS` counts as an update even when
+the image stays the same. The updater checks the local checkouts, backs up the
+instance, recreates it and verifies the exact set of registered plugins. On
+failure it uses the local revisions recorded by the previous container.
+Database migrations still require a separate database restore to undo.
+Keep the local checkouts, environment file and overlays in the host backup.
+
 ## Periodic item-tree audit
 
 Run the exhaustive, read-only audit against the active deployment with:
