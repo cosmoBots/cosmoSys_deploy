@@ -85,7 +85,8 @@ can only be undone from a backup.
    recreation. `--check` reports this work without fetching plugin sources.
 6. **Back up.** `scripts/backup.sh` dumps the database, archives the Redmine
    file store and writes a manifest and its checksums into a timestamped
-   directory, which is assembled under a temporary name and renamed at the end,
+   directory, including the local plugin pins of the running container.
+   The backup is assembled under a temporary name and renamed at the end,
    so a half-written backup never looks like a complete one. If the backup
    fails, the update stops here and the instance has not been touched.
 7. **Write the revisions** into the instance environment file, after copying it
@@ -202,6 +203,12 @@ migration had already run, the way back is the backup that the same update took
 in step 6, and the script prints the exact `restore.sh` command for it. The
 copy of the environment file it made in step 7 is kept as well, and the script
 prints where.
+
+Restore checks the backed-up local plugin pins against
+`COSMOSYS_LOCAL_PLUGINS` and validates their checkouts before it stops
+Redmine. Set the target environment to the recorded pins and keep the exact
+checkouts from the host backup. Older backups without local pin metadata
+restore with the configured pins and emit a warning.
 
 ## Several instances on one host
 

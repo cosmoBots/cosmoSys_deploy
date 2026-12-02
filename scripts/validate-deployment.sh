@@ -21,7 +21,8 @@ unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDMINE_SECRET_KEY_BASE \
   COSMOSYS_HTTP_PORT COSMOSYS_DB_MODE COSMOSYS_PROXY_MODE COSMOSYS_VARIANT \
   COSMOSYS_PLUGINS COSMOSYS_TOOLS COSMOSYS_IMAGE COSMOSYS_REQ_IMAGE \
   COSMOSYS_KROKI_ENABLED COSMOSYS_LATEX_ENABLED COSMOSYS_NOTEBOOK_PREVIEW_ENABLED \
-  COSMOSYS_PORIS_ENABLED COMPOSE_PROJECT_NAME COSMOSYS_COMPOSE_OVERLAYS
+  COSMOSYS_PORIS_ENABLED COMPOSE_PROJECT_NAME COSMOSYS_COMPOSE_OVERLAYS \
+  COSMOSYS_LOCAL_PLUGINS COSMOSYS_LOCAL_PLUGIN_ROOT
 
 validation_directory=$(mktemp -d)
 trap 'rm -rf "$validation_directory"' EXIT
@@ -100,6 +101,8 @@ EOF
 
   # Exactly the plugins of the variant and of the active sets are registered.
   runner "ARGV.replace(%w[$selected_variant $active_plugins]); load '/opt/cosmosys-deploy/bootstrap/verify_plugins.rb'"
+  compose exec -T --user redmine redmine bundle exec ruby - \
+    <"$deployment_repository_dir/scripts/test-default-favicon.rb"
   if [ "$case_number" -eq 1 ]; then
     # Use the image's Ruby/Rake; deployment operators need only Docker, not a
     # Ruby toolchain or test gems on the host. This test does not boot Rails.

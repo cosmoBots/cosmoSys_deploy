@@ -213,7 +213,7 @@ start, or `redmine` does not start either.
 trackers of its own, and a PORIS tab with the porisViewer. Its repository
 carries the viewer bundle already built, so the image needs no Node; the
 updater and the validation check that the bundle is served. The pinned PORIS
-release needs cosmoSys 0.2.14 or later, which
+release needs cosmoSys 0.2.16 or later, which
 `scripts/update-pins.sh` checks whenever it moves a pin.
 
 `cosmosys_adr` keeps Architecture Decision Records as items of the `csAdr`
@@ -663,6 +663,9 @@ fetching them. If you omit the source, prepare the checkout at
 
 Use the ID under which Redmine registers the plugin. Each directory must be a
 clean, self-contained checkout of the declared commit with an `init.rb`.
+Use sources and checkouts controlled by the instance operator. Local
+plugins run with Redmine's database access and can provide migrations.
+The read-only container mount still reflects any host changes to the checkout.
 The Redmine process inside the container must be able to traverse the
 checkout and read its files. The updater sets these permissions on new
 checkouts it installs. For a manual checkout on a host with private group
@@ -682,7 +685,12 @@ the image stays the same. The updater checks the local checkouts, backs up the
 instance, recreates it and verifies the exact set of registered plugins. On
 failure it uses the local revisions recorded by the previous container.
 Database migrations still require a separate database restore to undo.
-Keep the local checkouts, environment file and overlays in the host backup.
+The application backup records the effective local plugin pins. Before
+replacing data, restore verifies that the target declares those pins and
+has their clean checkouts. The checkouts may use a different root on the
+target host. Backups made before this field was recorded use the target's
+configured pins and emit a warning. Keep the local checkouts, environment
+file and overlays in the host backup.
 
 ## Periodic item-tree audit
 

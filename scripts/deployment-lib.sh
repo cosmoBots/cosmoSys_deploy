@@ -221,6 +221,11 @@ deployment_local_plugins() {
   deployment_normalize_local_plugins "$local_plugins_value"
 }
 
+deployment_container_setting() (
+  environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1") || return
+  printf '%s\n' "$environment" | sed -n "s/^$2=//p" | tail -n 1
+)
+
 deployment_local_plugin_root() (
   env_file=${COSMOSYS_ENV_FILE:-"$deployment_repository_dir/.env"}
   env_dir=$(CDPATH= cd -- "$(dirname -- "$env_file")" && pwd -P) || return 2
@@ -340,11 +345,18 @@ deployment_local_plugin_overlay() (
 deployment_compose() (
   # Read an existing container before the desired local mounts are prepared.
   compose_local_mounts=yes
-  if [ "${1:-}" = --running-services ]; then
-    compose_local_mounts=no
-    shift
-    case "${1:-}" in ps|exec) ;; *) return 2 ;; esac
-  fi
+  case "${1:-}" in
+    --running-services)
+      compose_local_mounts=no
+      shift
+      case "${1:-}" in ps|exec) ;; *) return 2 ;; esac
+      ;;
+    --database-client)
+      compose_local_mounts=no
+      shift
+      set -- run --rm --no-deps -T db-client "$@"
+      ;;
+  esac
   db_mode=$(deployment_db_mode) || return
   proxy_mode=$(deployment_proxy_mode) || return
   variant=$(deployment_variant) || return
@@ -427,9 +439,9 @@ deployment_db_client() {
   db_mode=$(deployment_db_mode) || return
 
   if [ "$db_mode" = shared ]; then
-    deployment_compose run --rm --no-deps -T db-client "$@"
+    deployment_compose --database-client "$@"
   else
-    deployment_compose exec -T db "$@"
+    deployment_compose --running-services exec -T db "$@"
   fi
 }
 

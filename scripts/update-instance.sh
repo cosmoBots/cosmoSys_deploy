@@ -135,10 +135,8 @@ running_image_id=$(docker inspect --format '{{.Image}}' "$redmine_container")
 running_cosmosys=$(deployment_container_label "$redmine_container" eu.cosmobots.cosmosys.revision)
 running_rspreadsheet=$(deployment_container_label "$redmine_container" eu.cosmobots.rspreadsheet.revision)
 running_cosmosys_req=$(deployment_container_label "$redmine_container" eu.cosmobots.cosmosys-req.revision)
-running_local_environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$redmine_container")
-running_local_plugins=$(printf '%s\n' "$running_local_environment" | sed -n 's/^COSMOSYS_LOCAL_PLUGINS=//p')
-running_local_root=$(printf '%s\n' "$running_local_environment" | sed -n 's/^COSMOSYS_LOCAL_PLUGIN_ROOT=//p')
-unset running_local_environment
+running_local_plugins=$(deployment_container_setting "$redmine_container" COSMOSYS_LOCAL_PLUGINS)
+running_local_root=$(deployment_container_setting "$redmine_container" COSMOSYS_LOCAL_PLUGIN_ROOT)
 running_local_entries=$(deployment_normalize_local_plugins "$running_local_plugins") || exit 2
 running_local_plugins=$(printf '%s\n' "$running_local_entries" | catalog_join ,)
 
@@ -160,8 +158,7 @@ if [ "$(docker inspect --format '{{index .Config.Labels "eu.cosmobots.tools"}}' 
     running_plugins="$running_plugins,poris"
   fi
 else
-  running_plugins=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$redmine_container" |
-    sed -n 's/^COSMOSYS_PLUGINS=//p' | tail -n 1)
+  running_plugins=$(deployment_container_setting "$redmine_container" COSMOSYS_PLUGINS)
 fi
 running_tools=
 if running_sets=$(catalog_options "$deployment_catalog" "$running_plugins" 2>/dev/null); then
