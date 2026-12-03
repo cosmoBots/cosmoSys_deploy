@@ -56,12 +56,13 @@ can only be undone from a backup.
    (`COSMOSYS_COMPOSE_OVERLAYS`) join every Compose command from here on, the
    recreation and the way back included, so an update never drops them; a
    listed overlay that does not exist stops the script as a configuration
-   error.
+   error. Local plugins declared in `COSMOSYS_LOCAL_PLUGINS` are mounted from
+   their pinned Git checkouts through a generated read-only overlay.
 2. **Read what runs.** The revisions come from the labels of the running
-   container and the plugin sets from its environment, not from any
-   configuration file, because an environment file can already name a version
+   container. The plugin sets and local plugin revisions come from its
+   environment, because an environment file can already name a version
    that has not been built or activated yet. If those labels contradict the
-   environment file, the script stops here. When a plugin set with database
+   environment file, the script stops here. When a plugin with database
    migrations would be turned off, it stops here too unless
    `--allow-plugin-removal` is passed.
 3. **Read what is declared.** `git fetch` followed by `git show REF:<file>`, or
@@ -69,16 +70,23 @@ can only be undone from a backup.
    file of the checkout, no branch and no submodule pointer is modified. A
    remote that cannot be reached stops the script as a configuration error,
    with nothing touched, because it says nothing about the version itself.
-4. **Compare and decide.** Identical image references mean there is nothing to
-   do. Otherwise the script reports the difference and decides whether it may
+4. **Compare and decide.** Identical image references, optional sets and
+   local plugin revisions and roots mean there is nothing to do. A local
+   plugin update on the same image reuses the running image. Keep the
+   previous local checkouts available so rollback can mount them. The script
+   reports the difference and decides whether it may
    apply it, which depends on `--check`, on the update mode, on whether the
    checkout still matches the declared reference and on whether PostgreSQL
    would change major version.
 5. **Take the lock**, so that a scheduled update and a manual one cannot run
-   against the same Compose project at the same time.
+   against the same Compose project at the same time. Prepare any missing
+   local plugin checkout using its `COSMOSYS_LOCAL_PLUGIN_SOURCE_<id>` Git
+   URL. If the commit cannot be fetched or validated, stop before backup and
+   recreation. `--check` reports this work without fetching plugin sources.
 6. **Back up.** `scripts/backup.sh` dumps the database, archives the Redmine
    file store and writes a manifest and its checksums into a timestamped
-   directory, which is assembled under a temporary name and renamed at the end,
+   directory, including the local plugin pins of the running container.
+   The backup is assembled under a temporary name and renamed at the end,
    so a half-written backup never looks like a complete one. If the backup
    fails, the update stops here and the instance has not been touched.
 7. **Write the revisions** into the instance environment file, after copying it
@@ -88,11 +96,13 @@ can only be undone from a backup.
    each plugin checkout is exactly the pinned commit. The running instance is
    not touched by this step.
 9. **Recreate.** Compose waits for the database to be healthy, runs `migrate`
-   to completion, then `bootstrap`, and only then starts the new `redmine` and
-   waits for it to become healthy.
+   to completion, then `bootstrap`, and only then starts the new `redmine`.
+   The web container precompiles assets for local plugins before serving
+   requests. Compose waits for it to become healthy.
 10. **Verify** that the new container carries the revisions and the catalog of
     optional plugins that were asked for, and that it registers exactly the
-    plugins of its variant and plugin sets.
+    plugins of its variant, plugin sets and local declarations. It also
+    requests plugin assets over HTTP.
 
 ## What each step touches
 
@@ -193,6 +203,12 @@ migration had already run, the way back is the backup that the same update took
 in step 6, and the script prints the exact `restore.sh` command for it. The
 copy of the environment file it made in step 7 is kept as well, and the script
 prints where.
+
+Restore checks the backed-up local plugin pins against
+`COSMOSYS_LOCAL_PLUGINS` and validates their checkouts before it stops
+Redmine. Set the target environment to the recorded pins and keep the exact
+checkouts from the host backup. Older backups without local pin metadata
+restore with the configured pins and emit a warning.
 
 ## Several instances on one host
 

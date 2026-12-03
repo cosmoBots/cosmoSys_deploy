@@ -16,7 +16,8 @@ unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDMINE_SECRET_KEY_BASE \
   COSMOSYS_REVISION COSMOSYS_REQ_REVISION RSPREADSHEET_REVISION \
   COSMOSYS_IMAGE COSMOSYS_REQ_IMAGE COSMOSYS_UPDATE_MODE \
   COSMOSYS_PLUGINS COSMOSYS_TOOLS COSMOSYS_KROKI_ENABLED COSMOSYS_LATEX_ENABLED \
-  COSMOSYS_NOTEBOOK_PREVIEW_ENABLED COSMOSYS_PORIS_ENABLED COSMOSYS_COMPOSE_OVERLAYS
+  COSMOSYS_NOTEBOOK_PREVIEW_ENABLED COSMOSYS_PORIS_ENABLED COSMOSYS_COMPOSE_OVERLAYS \
+  COSMOSYS_LOCAL_PLUGINS COSMOSYS_LOCAL_PLUGIN_ROOT
 
 suffix=$$
 validation_directory=$(mktemp -d)
@@ -601,5 +602,70 @@ fi
 
 echo "Checking that an up-to-date instance reports nothing to do..."
 update --check --pins "$validation_directory/target.env"
+
+echo "Checking a local plugin update and rollback without changing the image..."
+# A persistent asset directory can carry a manifest newer than the new
+# plugin sources. Redmine's normal mtime check would skip that plugin.
+cat >>"$COSMOSYS_INSTANCES_DIR/overlays/probe.yml" <<'EOF'
+    volumes:
+      - local_asset_cache:/usr/src/redmine/public/assets
+volumes:
+  local_asset_cache:
+EOF
+deployment_compose up -d --wait redmine
+deployment_compose exec -T redmine touch -d '2035-01-01 UTC' public/assets/.manifest.json
+fixture="$validation_directory/local-plugin-source"
+plugin_root="$COSMOSYS_INSTANCES_DIR/local-plugins/site_probe"
+mkdir "$fixture"
+git -C "$fixture" init -q
+mkdir -p "$fixture/assets/javascripts"
+fixture_revision() {
+  if [ -n "$1" ]; then
+    printf "Redmine::Plugin.register :%s do\n  name 'Local plugin probe'\n  version '%s'\nend\n" \
+      "$1" "$2" >"$fixture/init.rb"
+  else
+    printf '# This revision loads without registering a plugin.\n' >"$fixture/init.rb"
+  fi
+  printf 'window.siteProbeVersion = "%s";\n' "$2" >"$fixture/assets/javascripts/site_probe.js"
+  git -C "$fixture" add init.rb assets
+  git -C "$fixture" -c user.name=validation -c user.email=validation@example.org commit -qm "$2"
+  git -C "$fixture" rev-parse HEAD
+}
+first_local=$(fixture_revision site_probe 1.0.0)
+second_local=$(fixture_revision site_probe 2.0.0)
+wrong_local=$(fixture_revision '' 3.0.0)
+image_before=$(docker inspect --format '{{.Image}}' "$(deployment_compose ps -q redmine)")
+printf 'COSMOSYS_LOCAL_PLUGINS=site_probe@%s\nCOSMOSYS_LOCAL_PLUGIN_SOURCE_site_probe=%s\n' \
+  "$first_local" "$fixture" >>"$COSMOSYS_ENV_FILE"
+update --yes --pins "$validation_directory/target.env"
+instance_runner "abort('local plugin missing') unless Redmine::Plugin.find(:site_probe).version == '1.0.0'"
+set_instance_value COSMOSYS_LOCAL_PLUGINS "site_probe@$second_local"
+update_status=0
+update --check --pins "$validation_directory/target.env" || update_status=$?
+test "$update_status" -eq 10
+test ! -e "$plugin_root/$second_local"
+set_instance_value COSMOSYS_LOCAL_PLUGIN_SOURCE_site_probe "$fixture/missing"
+update_status=0
+update --yes --pins "$validation_directory/target.env" >/dev/null 2>&1 || update_status=$?
+test "$update_status" -eq 2
+test ! -e "$plugin_root/$second_local"
+test "$(instance_setting COSMOSYS_LOCAL_PLUGINS)" = "site_probe@$second_local"
+set_instance_value COSMOSYS_LOCAL_PLUGIN_SOURCE_site_probe "$fixture"
+update --yes --pins "$validation_directory/target.env"
+instance_runner "abort('local plugin not updated') unless Redmine::Plugin.find(:site_probe).version == '2.0.0'"
+test "$(docker inspect --format '{{.Image}}' "$(deployment_compose ps -q redmine)")" = "$image_before"
+test "$(git -C "$plugin_root/$first_local" rev-parse HEAD)" = "$first_local"
+test "$(git -C "$plugin_root/$second_local" rev-parse HEAD)" = "$second_local"
+set_instance_value COSMOSYS_LOCAL_PLUGINS "site_probe@$wrong_local"
+update_status=0
+update --yes --pins "$validation_directory/target.env" >"$validation_directory/local-rollback.log" 2>&1 ||
+  update_status=$?
+if [ "$update_status" -ne 1 ] ||
+   ! grep -q 'Plugin registration or asset verification failed' "$validation_directory/local-rollback.log" ||
+   [ "$(instance_setting COSMOSYS_LOCAL_PLUGINS)" != "site_probe@$second_local" ]; then
+  cat "$validation_directory/local-rollback.log" >&2
+  exit 1
+fi
+instance_runner "abort('local plugin did not roll back') unless Redmine::Plugin.find(:site_probe).version == '2.0.0'"
 
 echo "Instance update validation passed."

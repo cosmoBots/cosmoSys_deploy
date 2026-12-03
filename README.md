@@ -212,8 +212,8 @@ start, or `redmine` does not start either.
 `cosmosys_poris` registers the `poris` project profile, with item kinds and
 trackers of its own, and a PORIS tab with the porisViewer. Its repository
 carries the viewer bundle already built, so the image needs no Node; the
-updater and the validation check that the bundle is served. It needs cosmoSys
-0.2.8 or later in the pinned PORIS release, which
+updater and the validation check that the bundle is served. The pinned PORIS
+release needs cosmoSys 0.2.16 or later, which
 `scripts/update-pins.sh` checks whenever it moves a pin.
 
 `cosmosys_adr` keeps Architecture Decision Records as items of the `csAdr`
@@ -292,20 +292,20 @@ moved.
 | Component | Version | Commit | Tag |
 | --- | --- | --- | --- |
 | Redmine | 7.0.1 | image manifest in `.env.example` | n/a |
-| [cosmoSys](https://github.com/cosmoBots/cosmoSys) | 0.2.10 | `4d9e1c7` | `0.2.10` |
-| [cosmoSys Requirements](https://github.com/cosmoBots/cosmoSys_Req) | 0.3.6 | `73d6d82` | after `0.3.6` |
+| [cosmoSys](https://github.com/cosmoBots/cosmoSys) | 0.2.16 | `ad6af93` | `0.2.16` |
+| [cosmoSys Requirements](https://github.com/cosmoBots/cosmoSys_Req) | 0.3.7 | `38717c0` | `0.3.7` |
 | [rspreadsheet](https://github.com/cosmoBots/rspreadsheet) | n/a | `c01d413` | after `v0.5.3` |
 | [cosmosys_adr](https://github.com/NesiaTech/cosmosys_adr) (`adr`) | 0.1.0 | `66f8206` | `v0.1.0` |
-| [redmine_cad_preview](https://github.com/cosmoBots/redmine_cad_preview) (`arch`, `cad`, `poris_arch`) | 1.3.0 | `7b7312b` | none |
+| [redmine_cad_preview](https://github.com/cosmoBots/redmine_cad_preview) (`arch`, `cad`, `poris_arch`) | 1.3.0 | `7b7312b` | `1.3.0-cosmobots.1` |
 | [cosmosys_cad_preview](https://github.com/cosmoBots/cosmoSys_cad_preview) (`arch`, `cad`, `poris_arch`) | 0.1.8 | `38ac32d` | `0.1.8` |
-| [cosmosys_arch](https://github.com/cosmoBots/cosmoSys_Arch) (`arch`, `poris_arch`) | 0.1.7 | `654837d` | `0.1.7` |
+| [cosmosys_arch](https://github.com/cosmoBots/cosmoSys_Arch) (`arch`, `poris_arch`) | 0.1.12 | `97eaf3c` | `0.1.12` |
 | [redmine_kroki](https://github.com/JeffDess/redmine-kroki) (`kroki`) | 0.5.1 | `4d11ab9` | `v0.5.1` |
 | `redmine_kroki_compat` (`kroki`) | n/a | `kroki_compat/` in this repository | n/a |
 | [cosmosys_kroki](https://github.com/cosmoBots/cosmosys_kroki) (`kroki`) | 0.1.3 | `805b76c` | after `0.1.3` |
 | [redmine_cbots_latex](https://github.com/cosmoBots/redmine_cbots_latex) (`latex`, `notebooks`) | 0.1.1 | `7abb302` | after `0.1.1` |
-| [redmine_notebook_preview](https://github.com/cosmoBots/redmine_notebook_preview) (`notebooks`) | 0.2.0 | `2b76634` | after `v0.2.0` |
-| [cosmosys_poris](https://github.com/cosmoBots/cosmosys_poris) (`poris`, `poris_arch`) | 0.2.6 | `759e8a8` | `0.2.6` |
-| [cosmosys_poris_arch](https://github.com/cosmoBots/cosmoSys_poris_arch) (`poris_arch`) | 0.1.2 | `dd69ee9` | `0.1.2` |
+| [redmine_notebook_preview](https://github.com/cosmoBots/redmine_notebook_preview) (`notebooks`) | 0.2.1 | `d054e3f` | `v0.2.1` |
+| [cosmosys_poris](https://github.com/cosmoBots/cosmosys_poris) (`poris`, `poris_arch`) | 0.2.13 | `4508d59` | `0.2.13` |
+| [cosmosys_poris_arch](https://github.com/cosmoBots/cosmoSys_poris_arch) (`poris_arch`) | 0.1.6 | `1987c15` | `0.1.6` |
 | [additionals](https://github.com/AlphaNodes/additionals) (`tags`) | 4.6.0 | `5f5ff95` | `4.6.0` |
 | [additional_tags](https://github.com/AlphaNodes/additional_tags) (`tags`) | 4.6.0 | `3d503b1` | `4.6.0` |
 | Services of `kroki` | 0.32.1 | image digests in `.env.example` | n/a |
@@ -642,6 +642,55 @@ mount, are resolved from this repository, so give them as absolute paths.
 `scripts/validate-proxy.sh` combines two block overlays, and
 `scripts/validate-update.sh` checks that an overlay survives an update and the
 way back from a failed one.
+
+### Local plugins
+
+An instance can load its own plugins from pinned Git checkouts. Declare each plugin as `id@full-git-commit` in
+`COSMOSYS_LOCAL_PLUGINS`, with commas between plugins. The optional setting
+`COSMOSYS_LOCAL_PLUGIN_ROOT` changes the root. Relative paths are resolved
+from the instance environment file.
+
+```dotenv
+COSMOSYS_LOCAL_PLUGINS=redmine_site@0123456789abcdef0123456789abcdef01234567
+COSMOSYS_LOCAL_PLUGIN_SOURCE_redmine_site=git@example.org:team/redmine_site.git
+```
+
+Use `COSMOSYS_LOCAL_PLUGIN_SOURCE_<id>` to let `update-instance.sh` fetch
+missing commits while applying an update. A private SSH repository needs a
+deploy key with read access. `--check` reports missing checkouts without
+fetching them. If you omit the source, prepare the checkout at
+`local-plugins/<id>/<commit>` next to the instance environment file.
+
+Use the ID under which Redmine registers the plugin. Each directory must be a
+clean, self-contained checkout of the declared commit with an `init.rb`.
+Use sources and checkouts controlled by the instance operator. Local
+plugins run with Redmine's database access and can provide migrations.
+The read-only container mount still reflects any host changes to the checkout.
+The Redmine process inside the container must be able to traverse the
+checkout and read its files. The updater sets these permissions on new
+checkouts it installs. For a manual checkout on a host with private group
+permissions, grant access to the working tree before activating it.
+The local mechanism supports plugins that use gems already in the image.
+Keep Git worktrees or clones under separate commit directories and retain the
+running revision until its successor has been verified.
+
+`scripts/compose.sh` and the instance updater generate a Compose overlay that
+mounts these checkouts read-only into `redmine`, `migrate` and `bootstrap`.
+Redmine precompiles assets before starting the web server with local plugins.
+Use the wrapper for commands against such an instance. The operator can list
+other host overlays in `COSMOSYS_COMPOSE_OVERLAYS` as usual.
+
+A revision change in `COSMOSYS_LOCAL_PLUGINS` counts as an update even when
+the image stays the same. The updater checks the local checkouts, backs up the
+instance, recreates it and verifies the exact set of registered plugins. On
+failure it uses the local revisions recorded by the previous container.
+Database migrations still require a separate database restore to undo.
+The application backup records the effective local plugin pins. Before
+replacing data, restore verifies that the target declares those pins and
+has their clean checkouts. The checkouts may use a different root on the
+target host. Backups made before this field was recorded use the target's
+configured pins and emit a warning. Keep the local checkouts, environment
+file and overlays in the host backup.
 
 ## Periodic item-tree audit
 

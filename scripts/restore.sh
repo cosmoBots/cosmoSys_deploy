@@ -33,6 +33,28 @@ fi
   sha256sum --check SHA256SUMS
 )
 
+# The checkouts live outside the backup. Compare the pins before stopping
+# Redmine or replacing data, and allow the checkout root to move to a new host.
+configured_entries=$(deployment_local_plugins) || exit 2
+if grep -q '^local_plugins=' "$backup_directory/manifest.env"; then
+  recorded_plugins=$(sed -n 's/^local_plugins=//p' "$backup_directory/manifest.env")
+  recorded_entries=$(deployment_normalize_local_plugins "$recorded_plugins") || exit 2
+  if [ "$recorded_entries" != "$configured_entries" ]; then
+    echo "Restore requires the local plugin pins recorded in the backup." >&2
+    echo "Set COSMOSYS_LOCAL_PLUGINS to: $(printf '%s\n' "$recorded_entries" | catalog_join ,)" >&2
+    exit 2
+  fi
+else
+  echo "Warning: this backup predates recording local plugin pins. Restore will use the instance's configured pins." >&2
+fi
+
+if [ -n "$configured_entries" ]; then
+  local_root=$(deployment_local_plugin_root) || exit 2
+  for entry in $configured_entries; do
+    deployment_local_plugin_source "$entry" "$local_root" >/dev/null || exit 2
+  done
+fi
+
 database_mode=$(deployment_db_mode)
 deployment_read_database_identity
 

@@ -52,4 +52,10 @@ done
 # docker exec, which do not go through this entrypoint.
 printf '%s\n' $active_plugins >"$deploy_dir/active-plugins"
 
+# A reused asset manifest may be newer than a mounted plugin's source files.
+# Compile before starting the web server or its workers, regardless of mtimes.
+if [ "${COSMOSYS_PRECOMPILE_LOCAL_ASSETS:-0}" = 1 ]; then
+  "$1" rake assets:precompile
+fi
+
 exec "$@"

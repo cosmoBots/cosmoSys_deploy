@@ -186,7 +186,177 @@ $overlays_list
 EOF
 }
 
-deployment_compose() {
+deployment_normalize_local_plugins() (
+  [ -n "$1" ] || return 0
+  entries=$(printf '%s\n' "$1" | tr ',' '\n' |
+    sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d' | LC_ALL=C sort)
+  reserved=" cosmosys cosmosys_req "
+  for id in $(catalog_all_plugins "$deployment_catalog"); do
+    reserved="$reserved$id $(catalog_plugin_directory "$deployment_catalog" "$id") "
+  done
+  previous=
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    if ! printf '%s\n' "$entry" | grep -Eq '^[a-z][a-z0-9_]*@([0-9a-f]{40}|[0-9a-f]{64})$'; then
+      echo "Invalid local plugin $entry: use id@full-git-commit." >&2
+      return 2
+    fi
+    id=${entry%@*}
+    case "$reserved" in
+      *" $id "*) echo "Local plugin $id conflicts with the deployment catalog." >&2; return 2 ;;
+    esac
+    if [ "$id" = "$previous" ]; then
+      echo "Local plugin $id is declared more than once." >&2
+      return 2
+    fi
+    previous=$id
+    printf '%s\n' "$entry"
+  done <<EOF
+$entries
+EOF
+)
+
+deployment_local_plugins() {
+  local_plugins_value=$(deployment_setting COSMOSYS_LOCAL_PLUGINS '') || return
+  deployment_normalize_local_plugins "$local_plugins_value"
+}
+
+deployment_container_setting() (
+  environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1") || return
+  printf '%s\n' "$environment" | sed -n "s/^$2=//p" | tail -n 1
+)
+
+deployment_local_plugin_root() (
+  env_file=${COSMOSYS_ENV_FILE:-"$deployment_repository_dir/.env"}
+  env_dir=$(CDPATH= cd -- "$(dirname -- "$env_file")" && pwd -P) || return 2
+  root=$(deployment_setting COSMOSYS_LOCAL_PLUGIN_ROOT "$env_dir/local-plugins") || return
+  case "$root" in
+    /*) ;;
+    *) root="$env_dir/$root" ;;
+  esac
+  realpath -m -- "$root"
+)
+
+deployment_check_local_plugin() (
+  entry=$1
+  if ! path=$(CDPATH= cd -- "$2" 2>/dev/null && pwd -P) ||
+     [ "$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" != "$path" ] ||
+     [ "$(git -C "$path" rev-parse HEAD 2>/dev/null)" != "${entry#*@}" ] ||
+     ! status=$(git -C "$path" status --porcelain --ignored --untracked-files=all) ||
+     [ -n "$status" ] || [ ! -f "$path/init.rb" ]; then
+    echo "Local plugin $entry needs a clean checkout at $2 with an init.rb." >&2
+    return 2
+  fi
+  if [ -e "$path/Gemfile" ] || [ -e "$path/PluginGemfile" ]; then
+    echo "Local plugin $entry declares a Gemfile; local plugins must not require additional gems." >&2
+    return 2
+  fi
+  # The mounted directory must be a self-contained checkout of this commit.
+  if git -C "$path" ls-files --stage | grep -Eq '^(120000|160000) '; then
+    echo "Local plugin $entry must not use symbolic links or submodules." >&2
+    return 2
+  fi
+  printf '%s\n' "$path"
+)
+
+deployment_local_plugin_source() {
+  deployment_check_local_plugin "$1" "$2/${1%@*}/${1#*@}"
+}
+
+# Plan with no writes. Applying installs an exact commit in a new directory,
+# leaving any previously installed revision available for rollback.
+deployment_prepare_local_plugin() (
+  entry=$1
+  id=${entry%@*}
+  revision=${entry#*@}
+  parent="$2/$id"
+  path="$parent/$revision"
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    deployment_check_local_plugin "$entry" "$path" >/dev/null
+    return
+  fi
+  setting="COSMOSYS_LOCAL_PLUGIN_SOURCE_$id"
+  remote=$(deployment_setting "$setting" '') || return
+  if [ -z "$remote" ]; then
+    echo "Local plugin $entry is missing at $path. Set $setting to its Git URL or prepare the checkout." >&2
+    return 2
+  fi
+  if [ "$3" = plan ]; then
+    echo "Local plugin $entry will be fetched when the update is applied."
+    return 0
+  fi
+
+  echo "Preparing local plugin $entry..."
+  umask 022
+  mkdir -p -- "$parent" || return 2
+  staging=$(mktemp -d "$parent/.checkout.XXXXXXXX") || return 2
+  trap 'rm -rf -- "$staging"' EXIT
+  trap 'exit 2' HUP INT TERM
+  export GIT_TERMINAL_PROMPT=0
+  checkout="$staging/checkout"
+  if ! git -c protocol.ext.allow=never clone --quiet --no-checkout -- "$remote" "$checkout" ||
+     { ! git -C "$checkout" cat-file -e "$revision^{commit}" 2>/dev/null &&
+       ! git -C "$checkout" -c protocol.ext.allow=never fetch --quiet origin "$revision"; } ||
+     ! git -C "$checkout" checkout --quiet --detach "$revision"; then
+    echo "Could not fetch the pinned revision for local plugin $entry." >&2
+    return 2
+  fi
+  deployment_check_local_plugin "$entry" "$checkout" >/dev/null || return 2
+  # A host directory can inherit a restrictive ACL even with umask 022.
+  # Make the mounted tree readable by Redmine's container user.
+  if ! find "$checkout" -path "$checkout/.git" -prune -o -exec chmod o+rX -- {} +; then
+    echo "Could not make the checkout for local plugin $entry readable by Redmine." >&2
+    return 2
+  fi
+  # Two instances can share this root. A concurrent install of the same
+  # revision leaves a nonempty directory and must never be overwritten.
+  if ! mv -T -- "$checkout" "$path" 2>/dev/null; then
+    deployment_check_local_plugin "$entry" "$path" >/dev/null || return 2
+  fi
+)
+
+# Quote host paths as YAML strings and keep dollars literal in Compose.
+deployment_yaml_string() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g; s/\\\$/\$\$/g")"
+}
+
+deployment_local_plugin_overlay() (
+  entries=$1
+  root=$(deployment_local_plugin_root) || return
+  pins=$(printf '%s\n' "$entries" | catalog_join ,)
+  {
+    printf 'services:\n  redmine:\n    volumes: &local-mounts\n'
+    for entry in $entries; do
+      path=$(deployment_local_plugin_source "$entry" "$root") || return
+      printf '      - type: bind\n        source: %s\n        target: /usr/src/redmine/plugins/%s\n' \
+        "$(deployment_yaml_string "$path")" "${entry%@*}"
+      printf '        read_only: true\n        bind:\n          create_host_path: false\n'
+    done
+    printf '    environment: &local-environment\n'
+    printf '      COSMOSYS_LOCAL_PLUGINS: %s\n' "$(deployment_yaml_string "$pins")"
+    printf '      COSMOSYS_LOCAL_PLUGIN_ROOT: %s\n' "$(deployment_yaml_string "$root")"
+    printf '      COSMOSYS_PRECOMPILE_LOCAL_ASSETS: "1"\n'
+    for service in migrate bootstrap; do
+      printf '  %s:\n    volumes: *local-mounts\n    environment:\n      <<: *local-environment\n      COSMOSYS_PRECOMPILE_LOCAL_ASSETS: "0"\n' "$service"
+    done
+  }
+)
+
+deployment_compose() (
+  # Read an existing container before the desired local mounts are prepared.
+  compose_local_mounts=yes
+  case "${1:-}" in
+    --running-services)
+      compose_local_mounts=no
+      shift
+      case "${1:-}" in ps|exec) ;; *) return 2 ;; esac
+      ;;
+    --database-client)
+      compose_local_mounts=no
+      shift
+      set -- run --rm --no-deps -T db-client "$@"
+      ;;
+  esac
   db_mode=$(deployment_db_mode) || return
   proxy_mode=$(deployment_proxy_mode) || return
   variant=$(deployment_variant) || return
@@ -216,6 +386,19 @@ deployment_compose() {
       echo "COSMOSYS_ENV_FILE does not exist: $COSMOSYS_ENV_FILE" >&2
       return 2
     fi
+  fi
+
+  compose_local_plugins=
+  if [ "$compose_local_mounts" = yes ]; then
+    compose_local_plugins=$(deployment_local_plugins) || return
+  fi
+  if [ -n "$compose_local_plugins" ]; then
+    local_overlay=$(mktemp) || return 2
+    trap 'rm -f "$local_overlay"' EXIT
+    deployment_local_plugin_overlay "$compose_local_plugins" >"$local_overlay" || return
+    set -- -f "$local_overlay" "$@"
+  fi
+  if [ -n "${COSMOSYS_ENV_FILE:-}" ]; then
     set -- --env-file "$COSMOSYS_ENV_FILE" "$@"
   fi
 
@@ -249,16 +432,16 @@ EOF
   fi
 
   docker compose -f "$deployment_repository_dir/compose.yml" "$@"
-}
+)
 
 # Runs a PostgreSQL client command against the instance database.
 deployment_db_client() {
   db_mode=$(deployment_db_mode) || return
 
   if [ "$db_mode" = shared ]; then
-    deployment_compose run --rm --no-deps -T db-client "$@"
+    deployment_compose --database-client "$@"
   else
-    deployment_compose exec -T db "$@"
+    deployment_compose --running-services exec -T db "$@"
   fi
 }
 

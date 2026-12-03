@@ -10,7 +10,7 @@ temporary_directory="$backup_root/.${timestamp}.$$"
 variant=$(deployment_variant)
 database_mode=$(deployment_db_mode)
 
-redmine_container=$(deployment_compose ps -q redmine)
+redmine_container=$(deployment_compose --running-services ps -q redmine)
 if [ -z "$redmine_container" ]; then
   echo "The redmine service is not running" >&2
   exit 1
@@ -29,8 +29,10 @@ fi
 
 # The optional plugin sets the container was started with, and the tools of
 # its image (see plugins.conf).
-plugin_sets=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$redmine_container" |
-  sed -n 's/^COSMOSYS_PLUGINS=//p' | tail -n 1)
+plugin_sets=$(deployment_container_setting "$redmine_container" COSMOSYS_PLUGINS)
+local_plugins=$(deployment_container_setting "$redmine_container" COSMOSYS_LOCAL_PLUGINS)
+local_entries=$(deployment_normalize_local_plugins "$local_plugins")
+local_plugins=$(printf '%s\n' "$local_entries" | catalog_join ,)
 tool_groups=$(deployment_container_label "$redmine_container" eu.cosmobots.tools)
 
 if [ "$cosmosys_revision" = unknown ]; then
@@ -57,7 +59,7 @@ deployment_db_client \
   pg_dump --username "$database_user" --dbname "$database_name" --format custom \
   >"$temporary_directory/database.dump"
 
-deployment_compose exec -T redmine \
+deployment_compose --running-services exec -T redmine \
   tar -C /usr/src/redmine/files -czf - . \
   >"$temporary_directory/files.tar.gz"
 
@@ -76,6 +78,7 @@ deployment_compose exec -T redmine \
   fi
   echo "rspreadsheet_revision=$rspreadsheet_revision"
   echo "plugin_sets=$plugin_sets"
+  echo "local_plugins=$local_plugins"
   echo "tool_groups=$tool_groups"
 } >"$temporary_directory/manifest.env"
 
